@@ -45,6 +45,7 @@ use crate::onboarding::auth::AuthModeWidget;
 use crate::onboarding::auth::SignInOption;
 use crate::onboarding::auth::SignInState;
 use crate::onboarding::keys;
+use crate::onboarding::third_party::run_fireconnect_login;
 use crate::onboarding::trust_directory::TrustDirectorySelection;
 use crate::onboarding::trust_directory::TrustDirectoryWidget;
 use crate::onboarding::welcome::WelcomeWidget;
@@ -138,7 +139,7 @@ impl OnboardingScreen {
                 if auth_config.is_login_method_allowed(ForcedLoginMethod::Chatgpt) {
                     SignInOption::ChatGpt
                 } else {
-                    SignInOption::ApiKey
+                    SignInOption::ThirdParty
                 };
             if let Some(app_server_request_handle) = app_server_request_handle {
                 steps.push(Step::Auth(AuthModeWidget {
@@ -152,6 +153,8 @@ impl OnboardingScreen {
                     bedrock_setup_enabled,
                     animations_enabled: config.animations,
                     animations_suppressed: std::cell::Cell::new(false),
+                    fireconnect_program: None,
+                    pending_external_login: Arc::new(RwLock::new(None)),
                 }));
             } else {
                 tracing::warn!("skipping onboarding login step without app-server request handle");
@@ -523,6 +526,11 @@ pub(crate) async fn run_onboarding_app(
     let mut trust_step_was_active = onboarding_screen.is_trust_step_active();
 
     while !onboarding_screen.is_done() {
+        // Drain any queued external-login handoff (e.g. `fireconnect login`) at
+        // the top of the loop. The probe that sets `pending_external_login`
+        // completes in a background task after the key handler returns, so this
+        // must run before `tokio::select!` blocks on the next event.
+        run_external_login_if_requested(&mut onboarding_screen, tui).await?;
         tokio::select! {
             event = tui_events.next() => {
                 if let Some(event) = event {
@@ -620,6 +628,27 @@ pub(crate) async fn run_onboarding_app(
         directory_trust_persisted,
         should_exit: onboarding_screen.should_exit(),
     })
+}
+
+/// Run a queued external login (Fireworks.ai FireConnect) with the terminal
+/// restored to its normal state, then report the result back to the auth widget.
+async fn run_external_login_if_requested(
+    onboarding_screen: &mut OnboardingScreen,
+    tui: &mut Tui,
+) -> Result<()> {
+    let Some(request) = onboarding_screen
+        .auth_widget_mut()
+        .and_then(|widget| widget.take_external_login_request())
+    else {
+        return Ok(());
+    };
+    let result = tui
+        .with_restored(|| run_fireconnect_login(&request))
+        .await;
+    if let Some(widget) = onboarding_screen.auth_widget_mut() {
+        widget.on_fireconnect_login_finished(result);
+    }
+    Ok(())
 }
 
 /// Render a newly activated trust step before discarding keys from the preceding screen.

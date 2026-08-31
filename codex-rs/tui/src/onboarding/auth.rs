@@ -16,15 +16,9 @@ use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::LoginAccountParams;
 use codex_app_server_protocol::LoginAccountResponse;
 use codex_login::AuthConfig;
-use codex_login::read_openai_api_key_from_env;
 use codex_protocol::auth::AuthMode;
-use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
-use crossterm::event::KeyEventKind;
-use crossterm::event::KeyModifiers;
 use ratatui::buffer::Buffer;
-use ratatui::layout::Constraint;
-use ratatui::layout::Layout;
 use ratatui::layout::Rect;
 use ratatui::prelude::Widget;
 use ratatui::style::Color;
@@ -32,15 +26,13 @@ use ratatui::style::Modifier;
 use ratatui::style::Style;
 use ratatui::style::Stylize;
 use ratatui::text::Line;
-use ratatui::widgets::Block;
-use ratatui::widgets::BorderType;
-use ratatui::widgets::Borders;
 use ratatui::widgets::Paragraph;
 use ratatui::widgets::WidgetRef;
 use ratatui::widgets::Wrap;
 
 use codex_protocol::config_types::ForcedLoginMethod;
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::RwLock;
 use uuid::Uuid;
@@ -54,6 +46,8 @@ use crate::onboarding::bedrock::BedrockState;
 use crate::onboarding::keys;
 use crate::onboarding::onboarding_screen::KeyboardHandler;
 use crate::onboarding::onboarding_screen::StepStateProvider;
+use crate::onboarding::third_party::FireConnectLoginRequest;
+use crate::onboarding::third_party::ThirdPartyState;
 use crate::terminal_hyperlinks::HyperlinkLine;
 use crate::terminal_hyperlinks::mark_buffer_hyperlinks;
 use crate::terminal_hyperlinks::visible_lines;
@@ -87,18 +81,18 @@ pub(crate) enum SignInState {
     ChatGptDeviceCode(ContinueWithDeviceCodeState),
     ChatGptSuccessMessage,
     ChatGptSuccess,
-    ApiKeyEntry(ApiKeyInputState),
-    ApiKeyConfigured,
     Bedrock(BedrockState),
     BedrockConfigured,
+    ThirdParty(ThirdPartyState),
+    ThirdPartyConfigured,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SignInOption {
     ChatGpt,
     DeviceCode,
-    ApiKey,
     Bedrock,
+    ThirdParty,
 }
 
 const API_KEY_DISABLED_MESSAGE: &str = "API key login is disabled.";
@@ -118,12 +112,6 @@ pub(super) async fn cancel_login_attempt(
             },
         )
         .await;
-}
-
-#[derive(Clone, Default)]
-pub(crate) struct ApiKeyInputState {
-    value: String,
-    prepopulated_from_env: bool,
 }
 
 #[derive(Clone)]
@@ -185,7 +173,7 @@ impl KeyboardHandler for AuthModeWidget {
         if self.handle_bedrock_key_event(&key_event) {
             return;
         }
-        if self.handle_api_key_entry_key_event(&key_event) {
+        if self.handle_third_party_key_event(&key_event) {
             return;
         }
 
@@ -239,10 +227,6 @@ impl KeyboardHandler for AuthModeWidget {
                 drop(sign_in_state);
                 let _ = self.handle_bedrock_paste(&pasted);
             }
-            SignInState::ApiKeyEntry(_) => {
-                drop(sign_in_state);
-                let _ = self.handle_api_key_entry_paste(pasted);
-            }
             _ => {}
         }
     }
@@ -261,6 +245,12 @@ pub(crate) struct AuthModeWidget {
     pub bedrock_setup_enabled: bool,
     pub animations_enabled: bool,
     pub animations_suppressed: Cell<bool>,
+    /// Optional override for the FireConnect CLI program (used by tests to
+    /// inject a stub); when `None` the program is resolved from `PATH`.
+    pub fireconnect_program: Option<PathBuf>,
+    /// Queued interactive FireConnect login awaiting terminal handoff by the
+    /// onboarding screen loop.
+    pub pending_external_login: Arc<RwLock<Option<FireConnectLoginRequest>>>,
 }
 
 impl AuthModeWidget {
@@ -312,7 +302,6 @@ impl AuthModeWidget {
     /// Returns whether the auth flow is currently accepting text input.
     pub(crate) fn is_text_entry_active(&self) -> bool {
         self.sign_in_state.read().is_ok_and(|guard| match &*guard {
-            SignInState::ApiKeyEntry(_) => true,
             SignInState::Bedrock(state) => state.is_text_entry_active(),
             _ => false,
         })
@@ -320,11 +309,10 @@ impl AuthModeWidget {
 
     /// Returns whether printable quit shortcuts must be treated as text input.
     ///
-    /// OpenAI API-key entry keeps its existing empty-field quit behavior, while
-    /// Bedrock fields accept printable input from their first character.
+    /// Bedrock fields accept printable input from their first character; the
+    /// third-party provider menu never accepts text input.
     pub(crate) fn should_suppress_printable_quit(&self) -> bool {
         self.sign_in_state.read().is_ok_and(|guard| match &*guard {
-            SignInState::ApiKeyEntry(state) => !state.value.is_empty(),
             SignInState::Bedrock(state) => state.is_text_entry_active(),
             _ => false,
         })
@@ -354,7 +342,7 @@ impl AuthModeWidget {
             options.push(SignInOption::DeviceCode);
         }
         if self.is_api_login_allowed() {
-            options.push(SignInOption::ApiKey);
+            options.push(SignInOption::ThirdParty);
             if self.bedrock_setup_enabled {
                 options.push(SignInOption::Bedrock);
             }
@@ -369,7 +357,7 @@ impl AuthModeWidget {
             options.push(SignInOption::DeviceCode);
         }
         if self.is_api_login_allowed() {
-            options.push(SignInOption::ApiKey);
+            options.push(SignInOption::ThirdParty);
             if self.bedrock_setup_enabled {
                 options.push(SignInOption::Bedrock);
             }
@@ -411,9 +399,9 @@ impl AuthModeWidget {
                     self.start_device_code_login();
                 }
             }
-            SignInOption::ApiKey => {
+            SignInOption::ThirdParty => {
                 if self.is_api_login_allowed() {
-                    self.start_api_key_entry();
+                    self.start_third_party_menu();
                 } else {
                     self.disallow_api_login();
                 }
@@ -446,7 +434,7 @@ impl AuthModeWidget {
                 ]),
                 Line::from(vec![
                     "  ".into(),
-                    "or connect an API key for usage-based billing".into(),
+                    "or connect a third-party provider for usage-based billing".into(),
                 ]),
                 "".into(),
             ]
@@ -506,16 +494,12 @@ impl AuthModeWidget {
                         device_code_description,
                     ));
                 }
-                SignInOption::ApiKey => {
+                SignInOption::ThirdParty => {
                     lines.extend(create_mode_item(
                         idx,
                         option,
-                        if self.bedrock_setup_enabled {
-                            "Use an OpenAI API key"
-                        } else {
-                            "Provide your own API key"
-                        },
-                        "Pay for what you use",
+                        "Login to a Third Party",
+                        "Sign in to another AI provider",
                     ));
                 }
                 SignInOption::Bedrock => {
@@ -668,247 +652,6 @@ impl AuthModeWidget {
             .render(area, buf);
     }
 
-    fn render_api_key_configured(&self, area: Rect, buf: &mut Buffer) {
-        let lines = vec![
-            "✓ API key configured".fg(Color::Green).into(),
-            "".into(),
-            "  Codex will use usage-based billing with your API key.".into(),
-        ];
-
-        Paragraph::new(lines)
-            .wrap(Wrap { trim: false })
-            .render(area, buf);
-    }
-
-    fn render_api_key_entry(&self, area: Rect, buf: &mut Buffer, state: &ApiKeyInputState) {
-        let [intro_area, input_area, footer_area] = Layout::vertical([
-            Constraint::Min(4),
-            Constraint::Length(3),
-            Constraint::Min(2),
-        ])
-        .areas(area);
-
-        let mut intro_lines: Vec<Line> = vec![
-            Line::from(vec![
-                "> ".into(),
-                "Use your own OpenAI API key for usage-based billing".bold(),
-            ]),
-            "".into(),
-            "  Paste or type your API key below. It will be stored locally in auth.json.".into(),
-            "".into(),
-        ];
-        if state.prepopulated_from_env {
-            intro_lines.push("  Detected OPENAI_API_KEY environment variable.".into());
-            intro_lines.push(
-                "  Paste a different key if you prefer to use another account."
-                    .dim()
-                    .into(),
-            );
-            intro_lines.push("".into());
-        }
-        Paragraph::new(intro_lines)
-            .wrap(Wrap { trim: false })
-            .render(intro_area, buf);
-
-        let content_line: Line = if state.value.is_empty() {
-            vec!["Paste or type your API key".dim()].into()
-        } else {
-            Line::from(state.value.clone())
-        };
-        Paragraph::new(content_line)
-            .wrap(Wrap { trim: false })
-            .block(
-                Block::default()
-                    .title("API key")
-                    .borders(Borders::ALL)
-                    .border_type(BorderType::Rounded)
-                    .border_style(Style::default().fg(Color::Cyan)),
-            )
-            .render(input_area, buf);
-
-        let mut footer_lines: Vec<Line> = vec![
-            Line::from(vec![
-                "  Press ".dim(),
-                self.confirm_binding().into(),
-                " to save".dim(),
-            ]),
-            Line::from(vec![
-                "  Press ".dim(),
-                self.cancel_binding().into(),
-                " to go back".dim(),
-            ]),
-        ];
-        if let Some(error) = self.error_message() {
-            footer_lines.push("".into());
-            footer_lines.push(error.red().into());
-        }
-        Paragraph::new(footer_lines)
-            .wrap(Wrap { trim: false })
-            .render(footer_area, buf);
-    }
-
-    fn handle_api_key_entry_key_event(&mut self, key_event: &KeyEvent) -> bool {
-        let mut should_save: Option<String> = None;
-        let mut should_request_frame = false;
-
-        {
-            let mut guard = self.sign_in_state.write().unwrap();
-            if let SignInState::ApiKeyEntry(state) = &mut *guard {
-                if keys::CANCEL.is_pressed(*key_event) {
-                    *guard = SignInState::PickMode;
-                    self.set_error(/*message*/ None);
-                    should_request_frame = true;
-                } else if keys::CONFIRM.is_pressed(*key_event) {
-                    let trimmed = state.value.trim().to_string();
-                    if trimmed.is_empty() {
-                        self.set_error(Some("API key cannot be empty".to_string()));
-                        should_request_frame = true;
-                    } else {
-                        should_save = Some(trimmed);
-                    }
-                } else {
-                    match key_event.code {
-                        KeyCode::Backspace => {
-                            if state.prepopulated_from_env {
-                                state.value.clear();
-                                state.prepopulated_from_env = false;
-                            } else {
-                                state.value.pop();
-                            }
-                            self.set_error(/*message*/ None);
-                            should_request_frame = true;
-                        }
-                        KeyCode::Char(c)
-                            if key_event.kind == KeyEventKind::Press
-                                && !key_event.modifiers.contains(KeyModifiers::SUPER)
-                                && !key_event.modifiers.contains(KeyModifiers::CONTROL)
-                                && !key_event.modifiers.contains(KeyModifiers::ALT) =>
-                        {
-                            if state.prepopulated_from_env {
-                                state.value.clear();
-                                state.prepopulated_from_env = false;
-                            }
-                            state.value.push(c);
-                            self.set_error(/*message*/ None);
-                            should_request_frame = true;
-                        }
-                        _ => {}
-                    }
-                }
-                // handled; let guard drop before potential save
-            } else {
-                return false;
-            }
-        }
-
-        if let Some(api_key) = should_save {
-            self.save_api_key(api_key);
-        } else if should_request_frame {
-            self.request_frame.schedule_frame();
-        }
-        true
-    }
-
-    fn handle_api_key_entry_paste(&mut self, pasted: String) -> bool {
-        let trimmed = pasted.trim();
-        if trimmed.is_empty() {
-            return false;
-        }
-
-        let mut guard = self.sign_in_state.write().unwrap();
-        if let SignInState::ApiKeyEntry(state) = &mut *guard {
-            if state.prepopulated_from_env {
-                state.value = trimmed.to_string();
-                state.prepopulated_from_env = false;
-            } else {
-                state.value.push_str(trimmed);
-            }
-            self.set_error(/*message*/ None);
-        } else {
-            return false;
-        }
-
-        drop(guard);
-        self.request_frame.schedule_frame();
-        true
-    }
-
-    fn start_api_key_entry(&mut self) {
-        if !self.is_api_login_allowed() {
-            self.disallow_api_login();
-            return;
-        }
-        self.set_error(/*message*/ None);
-        let prefill_from_env = read_openai_api_key_from_env();
-        let mut guard = self.sign_in_state.write().unwrap();
-        match &mut *guard {
-            SignInState::ApiKeyEntry(state) => {
-                if state.value.is_empty() {
-                    if let Some(prefill) = prefill_from_env {
-                        state.value = prefill;
-                        state.prepopulated_from_env = true;
-                    } else {
-                        state.prepopulated_from_env = false;
-                    }
-                }
-            }
-            _ => {
-                *guard = SignInState::ApiKeyEntry(ApiKeyInputState {
-                    value: prefill_from_env.clone().unwrap_or_default(),
-                    prepopulated_from_env: prefill_from_env.is_some(),
-                });
-            }
-        }
-        drop(guard);
-        self.request_frame.schedule_frame();
-    }
-
-    fn save_api_key(&mut self, api_key: String) {
-        if !self.is_api_login_allowed() {
-            self.disallow_api_login();
-            return;
-        }
-        self.set_error(/*message*/ None);
-        let request_handle = self.app_server_request_handle.clone();
-        let sign_in_state = self.sign_in_state.clone();
-        let error = self.error.clone();
-        let request_frame = self.request_frame.clone();
-        tokio::spawn(async move {
-            match request_handle
-                .request_typed::<LoginAccountResponse>(ClientRequest::LoginAccount {
-                    request_id: onboarding_request_id(),
-                    params: LoginAccountParams::ApiKey {
-                        api_key: api_key.clone(),
-                    },
-                })
-                .await
-            {
-                Ok(LoginAccountResponse::ApiKey {}) => {
-                    *error.write().unwrap() = None;
-                    *sign_in_state.write().unwrap() = SignInState::ApiKeyConfigured;
-                }
-                Ok(other) => {
-                    *error.write().unwrap() = Some(format!(
-                        "Unexpected account/login/start response: {other:?}"
-                    ));
-                    *sign_in_state.write().unwrap() = SignInState::ApiKeyEntry(ApiKeyInputState {
-                        value: api_key,
-                        prepopulated_from_env: false,
-                    });
-                }
-                Err(err) => {
-                    *error.write().unwrap() = Some(format!("Failed to save API key: {err}"));
-                    *sign_in_state.write().unwrap() = SignInState::ApiKeyEntry(ApiKeyInputState {
-                        value: api_key,
-                        prepopulated_from_env: false,
-                    });
-                }
-            }
-            request_frame.schedule_frame();
-        });
-        self.request_frame.schedule_frame();
-    }
-
     fn handle_existing_chatgpt_login(&mut self) -> bool {
         if matches!(
             self.login_status,
@@ -1034,14 +777,14 @@ impl StepStateProvider for AuthModeWidget {
         let sign_in_state = self.sign_in_state.read().unwrap();
         match &*sign_in_state {
             SignInState::PickMode
-            | SignInState::ApiKeyEntry(_)
             | SignInState::ChatGptContinueInBrowser(_)
             | SignInState::ChatGptDeviceCode(_)
             | SignInState::ChatGptSuccessMessage
-            | SignInState::Bedrock(_) => StepState::InProgress,
+            | SignInState::Bedrock(_)
+            | SignInState::ThirdParty(_) => StepState::InProgress,
             SignInState::ChatGptSuccess
-            | SignInState::ApiKeyConfigured
-            | SignInState::BedrockConfigured => StepState::Complete,
+            | SignInState::BedrockConfigured
+            | SignInState::ThirdPartyConfigured => StepState::Complete,
         }
     }
 }
@@ -1065,17 +808,19 @@ impl WidgetRef for AuthModeWidget {
             SignInState::ChatGptSuccess => {
                 self.render_chatgpt_success(area, buf);
             }
-            SignInState::ApiKeyEntry(state) => {
-                self.render_api_key_entry(area, buf, state);
-            }
-            SignInState::ApiKeyConfigured => {
-                self.render_api_key_configured(area, buf);
-            }
             SignInState::Bedrock(state) => {
                 state.render(area, buf, self.error_message());
             }
             SignInState::BedrockConfigured => {
                 Paragraph::new("✓ Amazon Bedrock configured".green())
+                    .wrap(Wrap { trim: false })
+                    .render(area, buf);
+            }
+            SignInState::ThirdParty(state) => {
+                state.render(area, buf, self.error_message());
+            }
+            SignInState::ThirdPartyConfigured => {
+                Paragraph::new("✓ Fireworks (FireConnect) configured".green())
                     .wrap(Wrap { trim: false })
                     .render(area, buf);
             }
@@ -1174,15 +919,17 @@ mod tests {
             bedrock_setup_enabled: false,
             animations_enabled: true,
             animations_suppressed: std::cell::Cell::new(false),
+            fireconnect_program: None,
+            pending_external_login: Arc::new(RwLock::new(None)),
         };
         (widget, codex_home)
     }
 
     #[tokio::test]
-    async fn api_key_flow_disabled_when_chatgpt_forced() {
+    async fn third_party_flow_disabled_when_chatgpt_forced() {
         let (mut widget, _tmp) = widget_forced_chatgpt().await;
 
-        widget.start_api_key_entry();
+        widget.handle_sign_in_option(SignInOption::ThirdParty);
 
         assert_eq!(
             widget.error_message().as_deref(),
@@ -1203,7 +950,7 @@ mod tests {
             vec![
                 SignInOption::ChatGpt,
                 SignInOption::DeviceCode,
-                SignInOption::ApiKey,
+                SignInOption::ThirdParty,
             ]
         );
 
@@ -1213,7 +960,7 @@ mod tests {
             vec![
                 SignInOption::ChatGpt,
                 SignInOption::DeviceCode,
-                SignInOption::ApiKey,
+                SignInOption::ThirdParty,
                 SignInOption::Bedrock,
             ]
         );
@@ -1242,8 +989,8 @@ mod tests {
           2. Sign in with Device Code
              Sign in from another device with a one-time code
 
-          3. Use an OpenAI API key
-             Pay for what you use
+          3. Login to a Third Party
+             Sign in to another AI provider
 
           4. Use Amazon Bedrock
              Connect using your AWS credentials
@@ -1256,23 +1003,6 @@ mod tests {
             widget.displayed_sign_in_options(),
             vec![SignInOption::ChatGpt, SignInOption::DeviceCode]
         );
-    }
-
-    #[tokio::test]
-    async fn saving_api_key_is_blocked_when_chatgpt_forced() {
-        let (mut widget, _tmp) = widget_forced_chatgpt().await;
-
-        widget.save_api_key("sk-test".to_string());
-
-        assert_eq!(
-            widget.error_message().as_deref(),
-            Some(API_KEY_DISABLED_MESSAGE)
-        );
-        assert!(matches!(
-            &*widget.sign_in_state.read().unwrap(),
-            SignInState::PickMode
-        ));
-        assert_eq!(widget.login_status, LoginStatus::NotAuthenticated);
     }
 
     #[tokio::test]
