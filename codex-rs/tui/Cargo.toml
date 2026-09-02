@@ -121,6 +121,7 @@ unicode-width = { workspace = true }
 url = { workspace = true }
 urlencoding = { workspace = true }
 webbrowser = { workspace = true }
+which = { workspace = true }
 uuid = { workspace = true }
 
 codex-windows-sandbox = { workspace = true }
@@ -130,7 +131,6 @@ tokio-util = { workspace = true, features = ["time"] }
 libc = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
-which = { workspace = true }
 windows-sys = { version = "0.52", features = [
     "Win32_Foundation",
     "Win32_Security",

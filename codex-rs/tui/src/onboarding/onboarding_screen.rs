@@ -642,9 +642,7 @@ async fn run_external_login_if_requested(
     else {
         return Ok(());
     };
-    let result = tui
-        .with_restored(|| run_fireconnect_login(&request))
-        .await;
+    let result = tui.with_restored(|| run_fireconnect_login(&request)).await;
     if let Some(widget) = onboarding_screen.auth_widget_mut() {
         widget.on_fireconnect_login_finished(result);
     }

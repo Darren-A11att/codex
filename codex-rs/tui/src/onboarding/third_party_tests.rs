@@ -59,7 +59,7 @@ fn digit_one_selects_fireconnect_and_esc_returns_to_auth() {
     let action = state.handle_key_event(&KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE));
     assert_eq!(action, Some(ThirdPartyAction::ConfigureFireConnect));
 
-    let state = ThirdPartyState::new();
+    let mut state = ThirdPartyState::new();
     let action = state.handle_key_event(&KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
     assert_eq!(action, Some(ThirdPartyAction::BackToAuth));
 }
@@ -103,7 +103,9 @@ exit 1
 "#,
     );
 
-    let result = probe_fireconnect_key(&stub).await.expect("probe should run");
+    let result = probe_fireconnect_key(&stub)
+        .await
+        .expect("probe should run");
     assert_eq!(result.as_deref(), Some("fw_test_token_123"));
 }
 
@@ -121,7 +123,9 @@ exit 1
 "#,
     );
 
-    let result = probe_fireconnect_key(&stub).await.expect("probe should run");
+    let result = probe_fireconnect_key(&stub)
+        .await
+        .expect("probe should run");
     assert_eq!(result, None);
 }
 
@@ -136,7 +140,9 @@ exit 1
 "#,
     );
 
-    let result = probe_fireconnect_key(&stub).await.expect("probe should run");
+    let result = probe_fireconnect_key(&stub)
+        .await
+        .expect("probe should run");
     assert_eq!(result, None);
 }
 

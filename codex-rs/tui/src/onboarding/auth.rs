@@ -222,12 +222,9 @@ impl KeyboardHandler for AuthModeWidget {
 
     fn handle_paste(&mut self, pasted: String) {
         let sign_in_state = self.sign_in_state.read().unwrap();
-        match &*sign_in_state {
-            SignInState::Bedrock(_) => {
-                drop(sign_in_state);
-                let _ = self.handle_bedrock_paste(&pasted);
-            }
-            _ => {}
+        if let SignInState::Bedrock(_) = &*sign_in_state {
+            drop(sign_in_state);
+            let _ = self.handle_bedrock_paste(&pasted);
         }
     }
 }

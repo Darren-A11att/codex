@@ -157,10 +157,18 @@ impl ThirdPartyState {
                 self.render_methods(&mut lines);
             }
             ThirdPartyView::CheckingKey => {
-                lines.push("  Checking for an existing Fireworks.ai session...".dim().into());
+                lines.push(
+                    "  Checking for an existing Fireworks.ai session..."
+                        .dim()
+                        .into(),
+                );
             }
             ThirdPartyView::LaunchingFireconnect => {
-                lines.push("  Fireworks.ai Fireconnect login is taking over the terminal...".dim().into());
+                lines.push(
+                    "  Fireworks.ai Fireconnect login is taking over the terminal..."
+                        .dim()
+                        .into(),
+                );
             }
             ThirdPartyView::Configuring => {
                 lines.push("  Setting up Fireworks (FireConnect)...".dim().into());
@@ -307,7 +315,10 @@ impl AuthModeWidget {
 
     pub(super) fn on_fireconnect_login_finished(&mut self, result: io::Result<()>) {
         let Some(program) = self.resolve_fireconnect_program() else {
-            *self.sign_in_state.write().unwrap_or_else(PoisonError::into_inner) =
+            *self
+                .sign_in_state
+                .write()
+                .unwrap_or_else(PoisonError::into_inner) =
                 SignInState::ThirdParty(ThirdPartyState::new());
             *self.error.write().unwrap_or_else(PoisonError::into_inner) =
                 Some(FIRECONNECT_NOT_FOUND_MESSAGE.to_string());
@@ -319,7 +330,10 @@ impl AuthModeWidget {
                 self.spawn_fireconnect_probe(program, /*after_login*/ true);
             }
             Err(err) => {
-                *self.sign_in_state.write().unwrap_or_else(PoisonError::into_inner) =
+                *self
+                    .sign_in_state
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner) =
                     SignInState::ThirdParty(ThirdPartyState::new());
                 *self.error.write().unwrap_or_else(PoisonError::into_inner) = Some(format!(
                     "Fireworks.ai Fireconnect sign-in did not complete: {err}"
@@ -338,18 +352,23 @@ impl AuthModeWidget {
 
     fn start_fireconnect_login(&mut self) {
         let Some(program) = self.resolve_fireconnect_program() else {
-            *self.sign_in_state.write().unwrap_or_else(PoisonError::into_inner) =
+            *self
+                .sign_in_state
+                .write()
+                .unwrap_or_else(PoisonError::into_inner) =
                 SignInState::ThirdParty(ThirdPartyState::new());
             *self.error.write().unwrap_or_else(PoisonError::into_inner) =
                 Some(FIRECONNECT_NOT_FOUND_MESSAGE.to_string());
             self.request_frame.schedule_frame();
             return;
         };
-        *self.sign_in_state.write().unwrap_or_else(PoisonError::into_inner) =
-            SignInState::ThirdParty(ThirdPartyState {
-                view: ThirdPartyView::CheckingKey,
-                highlighted: 0,
-            });
+        *self
+            .sign_in_state
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = SignInState::ThirdParty(ThirdPartyState {
+            view: ThirdPartyView::CheckingKey,
+            highlighted: 0,
+        });
         self.request_frame.schedule_frame();
         self.spawn_fireconnect_probe(program, /*after_login*/ false);
     }
@@ -372,8 +391,9 @@ impl AuthModeWidget {
                     .await;
                 }
                 Ok(None) if after_login => {
-                    let mut guard =
-                        sign_in_state.write().unwrap_or_else(PoisonError::into_inner);
+                    let mut guard = sign_in_state
+                        .write()
+                        .unwrap_or_else(PoisonError::into_inner);
                     let SignInState::ThirdParty(state) = &mut *guard else {
                         return;
                     };
@@ -389,8 +409,9 @@ impl AuthModeWidget {
                     request_frame.schedule_frame();
                 }
                 Ok(None) => {
-                    let mut guard =
-                        sign_in_state.write().unwrap_or_else(PoisonError::into_inner);
+                    let mut guard = sign_in_state
+                        .write()
+                        .unwrap_or_else(PoisonError::into_inner);
                     let SignInState::ThirdParty(state) = &mut *guard else {
                         return;
                     };
@@ -408,19 +429,19 @@ impl AuthModeWidget {
                     request_frame.schedule_frame();
                 }
                 Err(err) => {
-                    let mut guard =
-                        sign_in_state.write().unwrap_or_else(PoisonError::into_inner);
+                    let mut guard = sign_in_state
+                        .write()
+                        .unwrap_or_else(PoisonError::into_inner);
                     let SignInState::ThirdParty(state) = &mut *guard else {
                         return;
                     };
                     state.view = ThirdPartyView::Menu;
-                    *error.write().unwrap_or_else(PoisonError::into_inner) = Some(if err.kind()
-                        == io::ErrorKind::NotFound
-                    {
-                        FIRECONNECT_NOT_FOUND_MESSAGE.to_string()
-                    } else {
-                        format!("Unable to run `fireconnect key export`: {err}")
-                    });
+                    *error.write().unwrap_or_else(PoisonError::into_inner) =
+                        Some(if err.kind() == io::ErrorKind::NotFound {
+                            FIRECONNECT_NOT_FOUND_MESSAGE.to_string()
+                        } else {
+                            format!("Unable to run `fireconnect key export`: {err}")
+                        });
                     drop(guard);
                     request_frame.schedule_frame();
                 }
@@ -436,7 +457,9 @@ async fn write_fireworks_config_in_task(
     request_frame: FrameRequester,
 ) {
     {
-        let mut guard = sign_in_state.write().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = sign_in_state
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
         let SignInState::ThirdParty(state) = &mut *guard else {
             return;
         };
@@ -447,7 +470,9 @@ async fn write_fireworks_config_in_task(
         build_fireworks_provider_edits(FIRECONNECT_MODEL),
     )
     .await;
-    let mut guard = sign_in_state.write().unwrap_or_else(PoisonError::into_inner);
+    let mut guard = sign_in_state
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
     let SignInState::ThirdParty(state) = &mut *guard else {
         return;
     };
