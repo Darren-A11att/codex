@@ -155,6 +155,55 @@ pub(crate) fn build_oss_provider_edit(provider: &str) -> ConfigEdit {
     replace_config_value("oss_provider", serde_json::json!(provider))
 }
 
+/// Builds the config edits that switch Codex to the Fireworks (FireConnect)
+/// provider. The provider authenticates through the FireConnect CLI at request
+/// time (`auth.command`), so no API key is ever written to config.
+///
+/// Stale `experimental_bearer_token` / `env_key` values are cleared: codex's
+/// `ModelProviderInfo::validate` rejects `auth` combined with either, and a
+/// previous `fireconnect codex on` may have baked in a literal token.
+pub(crate) fn build_fireworks_provider_edits(model: &str) -> Vec<ConfigEdit> {
+    let provider = "model_providers.fireworks-ai";
+    vec![
+        replace_config_value("model_provider", serde_json::json!("fireworks-ai")),
+        replace_config_value("model", serde_json::json!(model)),
+        replace_config_value(
+            format!("{provider}.name"),
+            serde_json::json!("Fireworks (FireConnect)"),
+        ),
+        replace_config_value(
+            format!("{provider}.base_url"),
+            serde_json::json!("https://api.fireworks.ai/inference/v1"),
+        ),
+        replace_config_value(
+            format!("{provider}.wire_api"),
+            serde_json::json!("responses"),
+        ),
+        replace_config_value(
+            format!("{provider}.requires_openai_auth"),
+            serde_json::json!(false),
+        ),
+        replace_config_value(
+            format!("{provider}.auth.command"),
+            serde_json::json!("fireconnect"),
+        ),
+        replace_config_value(
+            format!("{provider}.auth.args"),
+            serde_json::json!(["key", "export"]),
+        ),
+        replace_config_value(
+            format!("{provider}.auth.timeout_ms"),
+            serde_json::json!(15000),
+        ),
+        replace_config_value(
+            format!("{provider}.auth.refresh_interval_ms"),
+            serde_json::json!(300000),
+        ),
+        clear_config_value(format!("{provider}.experimental_bearer_token")),
+        clear_config_value(format!("{provider}.env_key")),
+    ]
+}
+
 pub(crate) async fn write_config_batch(
     request_handle: AppServerRequestHandle,
     edits: Vec<ConfigEdit>,
